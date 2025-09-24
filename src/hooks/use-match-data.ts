@@ -112,20 +112,106 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
   const [isSupabaseConnected, setIsSupabaseConnected] = useState<boolean | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   
+  // IMPORTANT: Move the calculateStats function definition before it's used in useEffect
+  // Calculate statistics based on filtered matches
+  const calculateStats = useCallback((matchesToCalculate: Match[]) => {
+    let homeWins = 0;
+    let draws = 0;
+    let awayWins = 0;
+    let bttsCount = 0;
+    let comebackCount = 0;
+    let homeGoals = 0;
+    let awayGoals = 0;
+    
+    // For frequent results
+    const resultCounts: Record<string, number> = {};
+    
+    matchesToCalculate.forEach(match => {
+      // Count match results
+      if (match.ftScore.home > match.ftScore.away) {
+        homeWins++;
+      } else if (match.ftScore.home === match.ftScore.away) {
+        draws++;
+      } else {
+        awayWins++;
+      }
+      
+      // Count BTTS and comebacks
+      if (match.btts) bttsCount++;
+      if (match.comeback) comebackCount++;
+      
+      // Count goals
+      homeGoals += match.ftScore.home;
+      awayGoals += match.ftScore.away;
+      
+      // Count result frequencies
+      const resultKey = `${match.ftScore.home}-${match.ftScore.away}`;
+      resultCounts[resultKey] = (resultCounts[resultKey] || 0) + 1;
+    });
+    
+    // Sort results by frequency
+    const frequentResults = Object.entries(resultCounts)
+      .map(([result, count]) => ({
+        result,
+        count,
+        percentage: (count / matchesToCalculate.length) * 100
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+    
+    setStats({
+      total: matchesToCalculate.length,
+      homeWins,
+      draws,
+      awayWins,
+      bttsCount,
+      comebackCount,
+      homeGoals,
+      awayGoals,
+      frequentResults
+    });
+  }, []);
+  
   // Check Supabase connection on mount
   useEffect(() => {
     const checkConnection = async () => {
-      const isConnected = await checkSupabaseConnection();
-      setIsSupabaseConnected(isConnected);
-      
-      if (!isConnected) {
-        console.warn('Supabase connection failed, will use mock data');
-        setErrorMessage('Adatbázis kapcsolódási hiba. Minta adatok használata.');
+      try {
+        console.log('Checking Supabase connection status...');
+        const isConnected = await checkSupabaseConnection();
+        console.log('Supabase connection status:', isConnected ? 'Connected' : 'Disconnected');
+        setIsSupabaseConnected(isConnected);
+        
+        if (!isConnected) {
+          console.warn('Supabase connection failed, will use mock data');
+          setErrorMessage('Adatbázis kapcsolódási hiba. Minta adatok használata.');
+          
+          // Initialize with mock data immediately when connection fails
+          setMatches(mockMatches);
+          setFilteredMatches(mockMatches.slice(0, itemsPerPage));
+          setTotalMatchCount(mockMatches.length);
+          calculateStats(mockMatches.slice(0, itemsPerPage));
+          
+          addToast({
+            title: "Offline mód",
+            description: "Adatbázis kapcsolat nem elérhető. Minta adatok használata.",
+            severity: "warning",
+          });
+        }
+      } catch (error) {
+        console.error('Error checking Supabase connection:', error);
+        setIsSupabaseConnected(false);
+        setErrorMessage(`Kapcsolódási hiba: ${error instanceof Error ? error.message : 'Ismeretlen hiba'}`);
+        
+        // Initialize with mock data in case of error
+        setMatches(mockMatches);
+        setFilteredMatches(mockMatches.slice(0, itemsPerPage));
+        setTotalMatchCount(mockMatches.length);
+        calculateStats(mockMatches.slice(0, itemsPerPage));
       }
     };
     
     checkConnection();
-  }, []);
+  }, [itemsPerPage, calculateStats]);
 
   // Extract unique teams
   const homeTeams = useMemo(() => {
@@ -223,65 +309,6 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
       } else {
         return valueA < valueB ? 1 : -1;
       }
-    });
-  }, []);
-
-  // Calculate statistics based on filtered matches
-  const calculateStats = useCallback((matchesToCalculate: Match[]) => {
-    let homeWins = 0;
-    let draws = 0;
-    let awayWins = 0;
-    let bttsCount = 0;
-    let comebackCount = 0;
-    let homeGoals = 0;
-    let awayGoals = 0;
-    
-    // For frequent results
-    const resultCounts: Record<string, number> = {};
-    
-    matchesToCalculate.forEach(match => {
-      // Count match results
-      if (match.ftScore.home > match.ftScore.away) {
-        homeWins++;
-      } else if (match.ftScore.home === match.ftScore.away) {
-        draws++;
-      } else {
-        awayWins++;
-      }
-      
-      // Count BTTS and comebacks
-      if (match.btts) bttsCount++;
-      if (match.comeback) comebackCount++;
-      
-      // Count goals
-      homeGoals += match.ftScore.home;
-      awayGoals += match.ftScore.away;
-      
-      // Count result frequencies
-      const resultKey = `${match.ftScore.home}-${match.ftScore.away}`;
-      resultCounts[resultKey] = (resultCounts[resultKey] || 0) + 1;
-    });
-    
-    // Sort results by frequency
-    const frequentResults = Object.entries(resultCounts)
-      .map(([result, count]) => ({
-        result,
-        count,
-        percentage: (count / matchesToCalculate.length) * 100
-      }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 5);
-    
-    setStats({
-      total: matchesToCalculate.length,
-      homeWins,
-      draws,
-      awayWins,
-      bttsCount,
-      comebackCount,
-      homeGoals,
-      awayGoals,
-      frequentResults
     });
   }, []);
 
