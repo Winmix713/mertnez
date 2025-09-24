@@ -172,12 +172,28 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
     });
   }, []);
   
-  // Check Supabase connection on mount
+  // Check Supabase connection on mount with better error handling
   useEffect(() => {
     const checkConnection = async () => {
       try {
         console.log('Checking Supabase connection status...');
-        const isConnected = await checkSupabaseConnection();
+        
+        // Add a delay to ensure the Supabase client is fully initialized
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        
+        // Wrap the connection check in a timeout to prevent hanging
+        const connectionPromise = checkSupabaseConnection();
+        const timeoutPromise = new Promise<boolean>((_, reject) => {
+          setTimeout(() => reject(new Error('Connection check timed out')), 5000);
+        });
+        
+        // Race between the connection check and the timeout
+        const isConnected = await Promise.race([connectionPromise, timeoutPromise])
+          .catch(error => {
+            console.error('Connection check failed:', error);
+            return false;
+          });
+        
         console.log('Supabase connection status:', isConnected ? 'Connected' : 'Disconnected');
         setIsSupabaseConnected(isConnected);
         
@@ -196,6 +212,12 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
             description: "Adatbázis kapcsolat nem elérhető. Minta adatok használata.",
             severity: "warning",
           });
+        } else {
+          addToast({
+            title: "Adatbázis kapcsolódva",
+            description: "Élő adatok használata.",
+            severity: "success",
+          });
         }
       } catch (error) {
         console.error('Error checking Supabase connection:', error);
@@ -207,6 +229,12 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
         setFilteredMatches(mockMatches.slice(0, itemsPerPage));
         setTotalMatchCount(mockMatches.length);
         calculateStats(mockMatches.slice(0, itemsPerPage));
+        
+        addToast({
+          title: "Kapcsolódási hiba",
+          description: "Adatbázis nem elérhető. Minta adatok használata.",
+          severity: "danger",
+        });
       }
     };
     
@@ -592,39 +620,61 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
             // For "all" requests, use a different approach to avoid pagination limits
             if (isRequestingAll) {
               // Fetch all results in chunks and combine
-              const CHUNK_SIZE = 100; // Reduced chunk size for better stability
+              const CHUNK_SIZE = 50; // Reduced chunk size for better stability
               let allResults: Match[] = [];
               let hasMore = true;
               let page = 1;
               let totalCount = 0;
               
-              while (hasMore) {
+              // Add a maximum number of chunks to prevent infinite loops
+              const MAX_CHUNKS = 20;
+              
+              while (hasMore && page <= MAX_CHUNKS) {
                 console.log(`Fetching chunk ${page} with size ${CHUNK_SIZE}`);
-                const { data, count, error } = await fetchMatches(
-                  filters,
-                  page,
-                  CHUNK_SIZE,
-                  mapSortKeyToDbField(sortKey),
-                  sortDirection
-                );
                 
-                if (error) {
-                  console.error('Error fetching chunk:', error);
-                  throw error;
-                }
-                
-                if (page === 1) totalCount = count || 0;
-                
-                if (data && data.length > 0) {
-                  console.log(`Received ${data.length} matches in chunk ${page}`);
-                  allResults = [...allResults, ...data];
-                  if (data.length < CHUNK_SIZE) {
-                    hasMore = false;
-                  } else {
-                    page++;
+                try {
+                  const { data, count, error } = await fetchMatches(
+                    filters,
+                    page,
+                    CHUNK_SIZE,
+                    mapSortKeyToDbField(sortKey),
+                    sortDirection
+                  );
+                  
+                  if (error) {
+                    console.error('Error fetching chunk:', error);
+                    throw error;
                   }
-                } else {
+                  
+                  if (page === 1) totalCount = count || 0;
+                  
+                  if (data && data.length > 0) {
+                    console.log(`Received ${data.length} matches in chunk ${page}`);
+                    allResults = [...allResults, ...data];
+                    if (data.length < CHUNK_SIZE) {
+                      hasMore = false;
+                    } else {
+                      page++;
+                    }
+                  } else {
+                    hasMore = false;
+                  }
+                } catch (chunkError) {
+                  console.error(`Error fetching chunk ${page}:`, chunkError);
+                  // Break the loop but continue with what we have
                   hasMore = false;
+                  
+                  // If we have no results at all, throw the error to trigger fallback
+                  if (allResults.length === 0) {
+                    throw chunkError;
+                  }
+                  
+                  // Show warning toast but continue with partial results
+                  addToast({
+                    title: "Részleges adatok",
+                    description: `Nem sikerült minden adatot betölteni. ${allResults.length} mérkőzés elérhető.`,
+                    severity: "warning",
+                  });
                 }
               }
               
@@ -635,35 +685,51 @@ export const MatchDataProvider: React.FC<MatchDataProviderProps> = ({ children }
               calculateStats(allResults);
               
               addToast({
-                title: "Összes adat betöltve",
+                title: "Adatok betöltve",
                 description: `${allResults.length} mérkőzés betöltve sikeresen.`,
                 severity: "success",
               });
             } else {
-              // Regular paginated fetch
+              // Regular paginated fetch with better error handling
               console.log(`Fetching page ${currentPage} with size ${itemsPerPage}`);
-              const { data, count, error } = await fetchMatches(
-                filters,
-                currentPage,
-                itemsPerPage,
-                mapSortKeyToDbField(sortKey),
-                sortDirection
-              );
               
-              if (error) {
-                console.error('Error fetching paginated data:', error);
-                throw error;
+              try {
+                const { data, count, error } = await fetchMatches(
+                  filters,
+                  currentPage,
+                  itemsPerPage,
+                  mapSortKeyToDbField(sortKey),
+                  sortDirection
+                );
+                
+                if (error) {
+                  console.error('Error fetching paginated data:', error);
+                  throw error;
+                }
+                
+                console.log(`Received ${data.length} matches, total count: ${count}`);
+                setMatches(data);
+                setFilteredMatches(data);
+                setTotalMatchCount(count || 0);
+                calculateStats(data);
+              } catch (paginatedError) {
+                console.error('Error during paginated fetch:', paginatedError);
+                throw paginatedError;
               }
-              
-              console.log(`Received ${data.length} matches, total count: ${count}`);
-              setMatches(data);
-              setFilteredMatches(data);
-              setTotalMatchCount(count || 0);
-              calculateStats(data);
             }
           } catch (fetchError) {
             console.error('Error during fetch operation:', fetchError);
-            throw fetchError;
+            
+            // Check if we should switch to offline mode
+            const shouldSwitchToOffline = await checkShouldSwitchToOffline();
+            
+            if (shouldSwitchToOffline) {
+              console.log("Switching to offline mode due to fetch error");
+              setIsSupabaseConnected(false);
+              throw new Error("Adatbázis lekérdezési hiba. Váltás offline módra.");
+            } else {
+              throw fetchError;
+            }
           }
         } else {
           // Use mock data as fallback
@@ -1090,4 +1156,16 @@ export const useMatchPagination = () => {
     setSortDirection,
     savePaginationToStorage
   };
+};
+
+// Add a helper function to check if we should switch to offline mode
+const checkShouldSwitchToOffline = async (): Promise<boolean> => {
+  try {
+    // Try to check connection again
+    const isConnected = await checkSupabaseConnection();
+    return !isConnected;
+  } catch (error) {
+    console.error("Error checking connection status:", error);
+    return true; // Switch to offline mode if we can't check connection
+  }
 };
