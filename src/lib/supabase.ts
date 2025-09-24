@@ -1,16 +1,50 @@
-export { supabase } from '@/integrations/supabase/client'
-import type { Database } from '@/integrations/supabase/types'
+// Replace the problematic import with a direct client creation
+// export { supabase } from '@/integrations/supabase/client'
+// import type { Database } from '@/integrations/supabase/types'
 import { createClient } from '@supabase/supabase-js';
-export type Match = Database['public']['Tables']['matches']['Row']
+
+// Create a Supabase client with environment variables or fallback values
+export const supabase = createClient(
+  import.meta.env.VITE_SUPABASE_URL || 'https://your-project.supabase.co',
+  import.meta.env.VITE_SUPABASE_ANON_KEY || 'your-anon-key'
+);
+
+// Define a simplified Match type directly instead of using Database type
+export type Match = {
+  id: string;
+  home_team_id?: string;
+  away_team_id?: string;
+  home_team?: any;
+  away_team?: any;
+  half_time_home_goals?: number;
+  half_time_away_goals?: number;
+  full_time_home_goals?: number;
+  full_time_away_goals?: number;
+  match_time?: string;
+  btts_computed?: boolean;
+  comeback_computed?: boolean;
+  result_computed?: string;
+  league?: string;
+  country?: string;
+  season?: string;
+  [key: string]: any;
+};
 
 export type MatchFilters = {
-  home_team?: string
-  away_team?: string
-  btts_computed?: boolean
-  comeback_computed?: boolean
-  result_computed?: string
-  date_from?: string
-  date_to?: string
+  homeTeam?: string;
+  awayTeam?: string;
+  btts?: boolean;
+  comeback?: boolean;
+  startDate?: string;
+  endDate?: string;
+  league?: string;
+  country?: string;
+  season?: string;
+  minHomeGoals?: number;
+  maxHomeGoals?: number;
+  minAwayGoals?: number;
+  maxAwayGoals?: number;
+  result?: string;
 }
 
 export type MatchStats = {
@@ -300,3 +334,68 @@ async function transformMatchData(matchesData: any[]): Promise<Match[]> {
     return [];
   }
 }
+
+// Improve the checkSupabaseConnection function with better error handling
+export const checkSupabaseConnection = async (): Promise<boolean> => {
+  try {
+    console.log('Checking Supabase connection...');
+    
+    // First check if the client is properly initialized
+    if (!supabase) {
+      console.error('Supabase client is not initialized');
+      return false;
+    }
+    
+    // Try a simple health check query instead of accessing a specific table
+    const { data, error } = await supabase.from('_health').select('*').limit(1).maybeSingle();
+    
+    // If that fails, try a more generic query
+    if (error) {
+      console.warn('Health check failed, trying fallback query:', error.message);
+      
+      // Try to get the list of tables as a fallback
+      const { data: tablesData, error: tablesError } = await supabase.rpc('get_tables');
+      
+      if (tablesError) {
+        console.error('Fallback query failed:', tablesError.message);
+        
+        // Last resort - try a simple query on matches table
+        const { data: matchesData, error: matchesError } = await supabase
+          .from('matches')
+          .select('id')
+          .limit(1);
+          
+        if (matchesError) {
+          console.error('All connection attempts failed:', matchesError.message);
+          return false;
+        }
+        
+        console.log('Connected to Supabase via matches table');
+        return true;
+      }
+      
+      console.log('Connected to Supabase via tables list');
+      return true;
+    }
+    
+    console.log('Connected to Supabase via health check');
+    return true;
+  } catch (err) {
+    // Log the full error for debugging
+    console.error('Supabase connection error:', err);
+    
+    // Extract more detailed error information
+    const errorMessage = err instanceof Error 
+      ? `${err.name}: ${err.message}` 
+      : 'Unknown connection error';
+    
+    console.error('Detailed error:', errorMessage);
+    
+    // If there's a stack trace, log it
+    if (err instanceof Error && err.stack) {
+      console.error('Stack trace:', err.stack);
+    }
+    
+    return false;
+  }
+};
